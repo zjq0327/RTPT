@@ -321,15 +321,6 @@ struct PathTracer
             // this is pdfAll
             path.pdf = pdfAll;
 
-            // daqi: save the Jacobian for rcVertex
-            if (path.length == path.pathBuilder.rcVertexLength)
-            {
-                // TODO: use component PDF
-                path.pathBuilder.cachedJacobian.y = result.pdf;
-            }
-
-            path.prevScatterPdf = result.pdf;
-
             if (result.pdf <= 0.f) // invalid
             {
                 return false;
@@ -475,14 +466,6 @@ struct PathTracer
             path.thp *= result.weight;
 
             path.pdf = pdfAll;
-
-            if (path.length == path.pathBuilder.rcVertexLength)
-            {
-                path.pathBuilder.cachedJacobian.y = result.pdf;
-            }
-
-            // daqi: record the scatter pdf, we will need to use that later for the cachedJacobian
-            path.prevScatterPdf = result.pdf;
 
 #if _USE_LEGACY_SHADING_CODE
             // Legacy BRDF code sometimes returns infinite PDF values.
@@ -978,12 +961,12 @@ struct PathTracer
             {
                 float3 F = path.getCurrentThp() * radiance;
                 float3 incident = path.thp * radiance;
-                bool selected = path.pathBuilder.addSharcVertex(path.length, F, incident, path.russianRoulettePdf, path.pathReservoir);
+                bool selected = path.pathBuilder.addSharcVertex(path.length, F, incident, path.russianRoulettePdf,
+                    path.sharcRootSurvival, path.pathReservoir);
                 if (selected)
                 {
                     path.pathReservoir.pathFlags.setSharcRoot(path.sharcRootBounces & 0xffu,
                         (path.sharcRootBounces >> 8) & 0xffu, path.sharcRootDiffuseLobe, path.sharcPrimaryCountedDiffuse);
-                    path.pathReservoir.cachedJacobian.z = path.russianRoulettePdf / path.sharcRootSurvival;
                 }
                 // Cached radiance covers the remaining path even if an earlier Fresh event wins.
                 path.terminate();
@@ -1089,9 +1072,6 @@ struct PathTracer
             return;
         }
 
-        // daqi: save as previous path origin to compute distance between vertices
-        float3 prevPathOrigin = path.origin;
-
         // Compute origin for rays traced from this path vertex.
         path.origin = sd.computeNewRayOrigin();
 
@@ -1123,17 +1103,11 @@ struct PathTracer
         {
             if (querySharcGenerate) path.sharcPrimaryCountedDiffuse = path.getBounces(BounceType::Diffuse) > 0u;
             path.pathBuilder.rcVertexHit.initFromHitInfo(path.hit);
-            // daqi: save the scatter PDF as cachedJacobian
-            path.pathBuilder.cachedJacobian.x = path.prevScatterPdf;
             path.pathBuilder.pathFlags.insertIsDeltaEvent(path.isDelta(), true);
             path.pathBuilder.pathFlags.insertIsTransmissionEvent(path.isTransmission(), true);
             if (kSeparatePathBSDF)
                 path.pathBuilder.pathFlags.insertIsSpecularBounce(path.isSpecularBounce(), true);
 
-            float3 disp = prevPathOrigin - sd.posW;
-
-            // daqi: save geometry term as part of cachedJacobian
-            path.pathBuilder.cachedJacobian.z = abs(dot(sd.faceN, sd.V)) / dot(disp, disp);
             path.pathBuilder.rcVertexLength = path.length;
         }
 
@@ -1479,7 +1453,7 @@ struct PathTracer
                     tempPathReservoir.rcVertexWi[0] = ls.dir;
                     tempPathReservoir.rcVertexIrradiance[0] = ls.Li * ls.pdf;
                     tempPathReservoir.pathFlags.insertLightType(ls.lightType);
-                    tempPathReservoir.lightPdf = ls.pdf;
+                    tempPathReservoir.lightPdfOrSharcSurvival = ls.pdf;
                 }
                 else tempPathReservoir.rcVertexIrradiance[0] = 0.f;
                 return 1.f;
@@ -1518,14 +1492,14 @@ struct PathTracer
         {
             float3 incident = path.pathReservoir.rcVertexIrradiance[0];
             if (!any(incident > 0.f) || !all(isfinite(incident))) return 1.f;
-            float survivalRatio = tempPathReservoir.cachedJacobian.z / path.russianRoulettePdf;
+            float survivalRatio = tempPathReservoir.lightPdfOrSharcSurvival / path.russianRoulettePdf;
             if (!(survivalRatio > 0.f) || isinf(survivalRatio)) return 1.f;
             tempPathReservoir.rcVertexIrradiance[0] = incident;
-            tempPathReservoir.cachedJacobian.z = path.russianRoulettePdf;
+            tempPathReservoir.lightPdfOrSharcSurvival = path.russianRoulettePdf;
             return survivalRatio;
         }
         tempPathReservoir.rcVertexIrradiance[0] = path.pathReservoir.rcVertexIrradiance[0];
-        tempPathReservoir.lightPdf = path.pathReservoir.lightPdf;
+        tempPathReservoir.lightPdfOrSharcSurvival = path.pathReservoir.lightPdfOrSharcSurvival;
         tempPathReservoir.pathFlags.insertLightType(path.pathReservoir.pathFlags.lightType());
         return 1.f;
     }

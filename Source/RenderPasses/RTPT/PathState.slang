@@ -85,7 +85,6 @@ struct PathState
     float3      LDeltaDirect;     // daqi: save the direct lighting on delta surfaces
 
     float      russianRoulettePdf = 1.f;
-    float      prevScatterPdf = 1.f;
     float previousRoughness;
     bool previousDiffuse;
     uint sharcRootBounces;

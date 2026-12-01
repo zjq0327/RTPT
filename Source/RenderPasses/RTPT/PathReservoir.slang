@@ -197,7 +197,7 @@ struct TriMeshHitInfo
     }
 };
 
-// Fixed reconnection layout: 84 bytes per reservoir.
+// Fixed reconnection layout: 72 bytes per reservoir.
 struct PathReservoir
 {
     float M = 0.f; // this is a float, because temporal history length is allowed to be a fraction. 
@@ -205,8 +205,7 @@ struct PathReservoir
     ReSTIRPathFlags pathFlags; // this is a path type indicator, see the struct definition for details
     uint rcRandomSeed; // saved random seed after rcVertex (due to the need of blending half-vector reuse and random number replay)
     float3 F = 0.f; // cached integrand (always updated after a new path is chosen in RIS)
-    float lightPdf; // NEE light pdf (might change after shift if transmission is included since light sampling considers "upperHemisphere" of the previous bounce)
-    float3 cachedJacobian; // Two scatter PDFs. z is conditional suffix RR survival for SHaRC, otherwise geometry.
+    float lightPdfOrSharcSurvival; // isSharcTerminal() selects the conditional suffix roulette survival probability.
     TriMeshHitInfo rcVertexHit; // hitinfo of the reconnection vertex
     float3 rcVertexWi[kRcAttrCount]; // incident direction on reconnection vertex
     float3 rcVertexIrradiance[kRcAttrCount]; // sampled irradiance on reconnection vertex
@@ -219,6 +218,7 @@ struct PathReservoir
         pathFlags.flags = 0;
         pathFlags.insertRcVertexLength(kMaximumPathLength);
         F = 0.f;
+        lightPdfOrSharcSurvival = 0.f;
 
         // set rcVertex as invalid
         rcVertexHit.instanceID = 0xffffffff;
@@ -274,8 +274,7 @@ struct PathReservoir
         {
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
-            cachedJacobian = inReservoir.cachedJacobian;
-            lightPdf = inReservoir.lightPdf;
+            lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
             rcVertexWi[0] = inReservoir.rcVertexWi[0];
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];
@@ -302,8 +301,7 @@ struct PathReservoir
         {
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
-            cachedJacobian = inReservoir.cachedJacobian;
-            lightPdf = inReservoir.lightPdf;
+            lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
             rcVertexWi[0] = inReservoir.rcVertexWi[0];
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];
@@ -330,8 +328,7 @@ struct PathReservoir
         {
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
-            cachedJacobian = inReservoir.cachedJacobian;
-            lightPdf = inReservoir.lightPdf;
+            lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
             rcVertexWi[0] = inReservoir.rcVertexWi[0];
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];

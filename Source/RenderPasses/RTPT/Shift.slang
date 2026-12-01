@@ -131,7 +131,7 @@ float3 computeShiftedIntegrandReconnection<let IsTemporalReuse : int>(inout floa
                     dstPDF1 = evalPdfBSDF(dstPrimarySd, wi, dstPDF1All, allowedSampledTypes1);
                 }
                 float3 dstF1 = evalBSDFCosine(dstPrimarySd, wi, allowedSampledTypes1);
-                float misWeight = PathTracer::evalMIS(1, dstPDF1All, 1, srcReservoir.lightPdf);//   dstPDF1 / (dstPDF1 + srcReservoir.lightPdf);
+                float misWeight = PathTracer::evalMIS(1, dstPDF1All, 1, srcReservoir.lightPdfOrSharcSurvival);
                 dstIntegrand = dstF1 / dstPDF1 * misWeight * rcVertexIrradiance;
                 dstJacobian = dstPDF1 / srcPDF1;
             }
@@ -241,7 +241,7 @@ float3 computeShiftedIntegrandReconnection<let IsTemporalReuse : int>(inout floa
         }
 
         if (!isRcVertexNEE) dstPDF2 = dstRcVertexScatterPdf;
-        else dstPDF2 = srcReservoir.lightPdf;
+        else dstPDF2 = srcReservoir.lightPdfOrSharcSurvival;
     }
 
     float3 dstF2 = 1.f;
@@ -258,7 +258,7 @@ float3 computeShiftedIntegrandReconnection<let IsTemporalReuse : int>(inout floa
 
     if (isRcVertexEscapedVertex)
     {
-        float misWeight = PathTracer::evalMIS(1, dstPDF1All, 1, srcReservoir.lightPdf);// dstPDF1 / (srcReservoir.lightPdf + dstPDF1);
+        float misWeight = PathTracer::evalMIS(1, dstPDF1All, 1, srcReservoir.lightPdfOrSharcSurvival);
         dstIntegrand *= misWeight;
     }
 
@@ -267,7 +267,7 @@ float3 computeShiftedIntegrandReconnection<let IsTemporalReuse : int>(inout floa
     {
         if (srcReservoir.pathFlags.lightType() != (uint)PathTracer::LightSampleType::Analytic) // TODO: optimize way this check
         {
-            float lightPdf = srcReservoir.lightPdf;
+            float lightPdf = srcReservoir.lightPdfOrSharcSurvival;
             float misWeight = PathTracer::evalMIS(1, isRcVertexNEE ? lightPdf : dstRcVertexScatterPdfAll, 1, isRcVertexNEE ? dstRcVertexScatterPdfAll : lightPdf);
             dstIntegrand = dstIntegrand * misWeight; 
             dstIntegrandNoF1 = dstIntegrandNoF1 * misWeight;

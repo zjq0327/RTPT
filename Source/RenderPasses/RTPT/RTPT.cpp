@@ -647,6 +647,15 @@ void RTPT::compile(RenderContext* pContext, const CompileData& compileData)
     mVarsChanged = true;
 }
 
+void RTPT::onHotReload(HotReloadFlags reloaded)
+{
+    if (is_set(reloaded, HotReloadFlags::Program))
+    {
+        mRecompile = true;
+        mReservoirFrameCount = 0;
+    }
+}
+
 void RTPT::setScene(RenderContext* pRenderContext, const Scene::SharedPtr& pScene)
 {
     mpScene = pScene;
@@ -1127,18 +1136,22 @@ void RTPT::prepareResources(RenderContext* pRenderContext, const RenderData& ren
     preparePairedSpatialResources(screenPixelCount);
     const uint32_t sampleCount = reservoirCount; // we are effectively only using 1spp for ReSTIR
 
-    auto var = mpReflectTypes->getRootVar();
+    const auto reservoirVar = mpReflectTypes->getRootVar()["outputReservoirs"];
+    const auto reservoirStride = reservoirVar.getType()->asResourceType()->getSize();
 
     if (!mpOutputReservoirs || mpOutputReservoirs->getElementCount() != reservoirCount ||
+        mpOutputReservoirs->getStructSize() != reservoirStride ||
         mpTemporalReservoirs.size() != mStaticParams.samplesPerPixel)
     {
         const auto bindFlags = Resource::BindFlags::ShaderResource | Resource::BindFlags::UnorderedAccess;
         auto allocateReservoirs = [&]() {
-            return Buffer::createStructured(var["outputReservoirs"], reservoirCount, bindFlags, Buffer::CpuAccess::None, nullptr, false);
+            return Buffer::createStructured(reservoirVar, reservoirCount, bindFlags, Buffer::CpuAccess::None, nullptr, false);
         };
-        mpOutputReservoirs = allocateReservoirs();
-        mpTemporalReservoirs.resize(mStaticParams.samplesPerPixel);
-        for (auto& history : mpTemporalReservoirs) history = allocateReservoirs();
+        auto output = allocateReservoirs();
+        std::vector<Buffer::SharedPtr> histories(mStaticParams.samplesPerPixel);
+        for (auto& history : histories) history = allocateReservoirs();
+        mpOutputReservoirs = std::move(output);
+        mpTemporalReservoirs = std::move(histories);
         mReservoirFrameCount = 0;
         mVarsChanged = true;
     }

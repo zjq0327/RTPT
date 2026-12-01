@@ -25,7 +25,6 @@ struct PathBuilder
     TinyUniformSampleGenerator sg;
     int rcVertexLength = kMaximumPathLength;
     ReSTIRPathFlags pathFlags;
-    float3 cachedJacobian = 1.f;
 
     [mutating]
     void init<S : ISampleGenerator>(inout S sg)
@@ -35,7 +34,7 @@ struct PathBuilder
         rcVertexHit.instanceID = 0xffffffff;
     }
 
-    void storeEndpoint(uint depth, bool nee, uint lightType, float lightPdf, float3 F,
+    void storeEndpoint(uint depth, bool nee, uint lightType, float lightPdfOrSharcSurvival, float3 F,
         float3 incident, float3 wi, inout PathReservoir reservoir)
     {
         reservoir.pathFlags = pathFlags;
@@ -48,15 +47,14 @@ struct PathBuilder
         reservoir.rcVertexWi[0] = wi;
         reservoir.rcVertexHit = rcVertexHit;
         reservoir.rcRandomSeed = cachedRandomSeed;
-        reservoir.cachedJacobian = cachedJacobian;
-        reservoir.lightPdf = lightPdf;
+        reservoir.lightPdfOrSharcSurvival = lightPdfOrSharcSurvival;
     }
 
     [mutating]
-    bool addSharcVertex(uint depth, float3 F, float3 incident, float survivalPdf, inout PathReservoir reservoir)
+    bool addSharcVertex(uint depth, float3 F, float3 incident, float survivalPdf, float rootSurvivalPdf, inout PathReservoir reservoir)
     {
         if (!reservoir.add(F, survivalPdf, sg)) return false;
-        storeEndpoint(depth, false, 0u, 0.f, F, incident, rcVertexWi[0], reservoir);
+        storeEndpoint(depth, false, 0u, survivalPdf / rootSurvivalPdf, F, incident, rcVertexWi[0], reservoir);
         reservoir.pathFlags.markSharcTerminal();
         return true;
     }
