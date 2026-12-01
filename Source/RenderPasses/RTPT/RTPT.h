@@ -52,6 +52,9 @@ private:
     void validateOptions();
     void updatePrograms();
     void prepareResources(RenderContext* pRenderContext, const RenderData& renderData);
+    void preparePairedSpatialResources(uint32_t pixelCount);
+    void precomputeSpatialShifts(RenderContext* pRenderContext, const RenderData& renderData, const Buffer::SharedPtr& input, int spatialRoundId);
+    void bindPairedSpatialBuffers(const ShaderVar& root) const;
     void setNRDData(const ShaderVar& var, const RenderData& renderData) const;
     void preparePathTracer(const RenderData& renderData);
     void resetLighting();
@@ -86,7 +89,6 @@ private:
     void generatePaths(RenderContext* pRenderContext, const RenderData& renderData, int sampleId = 0);
     void tracePass(RenderContext* pRenderContext, const RenderData& renderData, const ComputePass::SharedPtr& pass, const std::string& passName, int sampleId);
     void PathReusePass(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData, bool temporalReuse = false, int spatialRoundId = 0, bool isLastRound = false);
-    Texture::SharedPtr createNeighborOffsetTexture(uint32_t sampleCount);
 
     /** Static configuration. Changing any of these options require shader recompilation.
     */
@@ -141,10 +143,7 @@ private:
     {
         mStaticParams = StaticParams();
         mParams = RestirPathTracerParams();
-        mSpatialReusePattern = SpatialReusePattern::Default;
-        mSmallWindowRestirWindowRadius = 2;
-        mSpatialNeighborCount = 3;
-        mSpatialReuseRadius = 20.f;
+        mSpatialNeighborCount = kPairedSpatialNeighborCount;
         mNumSpatialRounds = 1;
         mEnableTemporalReprojection = false;
         mUseMaxHistory = true;
@@ -254,10 +253,8 @@ private:
     bool                            mEnableRayStats = false;      ///< Set to true when the stats tab in the UI is open. This may negatively affect performance.
 
     // params below
-    SpatialReusePattern             mSpatialReusePattern = SpatialReusePattern::Default;
-    uint32_t                        mSmallWindowRestirWindowRadius = 2;
-    int                             mSpatialNeighborCount = 3;
-    float                           mSpatialReuseRadius = 20.f;
+    static constexpr int            kPairedSpatialNeighborCount = 3;
+    int                             mSpatialNeighborCount = kPairedSpatialNeighborCount;
     int                             mNumSpatialRounds = 1;
 
     bool                            mEnableTemporalReprojection = true;
@@ -276,6 +273,9 @@ private:
 
     bool mResetRenderPassFlags = false;
 
+    ComputePass::SharedPtr          mpSpatialPrecomputePass;
+    Buffer::SharedPtr               mpPairingDeltas, mpPairingSizes;
+    Buffer::SharedPtr               mpSpatialNeighborMask, mpPrecomputedShifts;
     ComputePass::SharedPtr          mpSpatialReusePass;      ///< Merges reservoirs.
     ComputePass::SharedPtr          mpTemporalReusePass;      ///< Merges reservoirs.
 
@@ -293,7 +293,5 @@ private:
     Texture::SharedPtr              mpTemporalVBuffer;
     Texture::SharedPtr mpNRDDeltaDirect;
     Texture::SharedPtr mpNRDGuideWeights;
-
-    Texture::SharedPtr              mpNeighborOffsets;
 
 };

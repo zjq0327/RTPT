@@ -338,6 +338,19 @@ float3 computeShiftedIntegrand<let IsTemporalReuse : int>(const RestirPathTracer
         srcReservoir, evalVisibility, reverseEvaluation);
 }
 
+bool mergeEvaluatedShift(float3 dstIntegrand, float dstJacobian, inout PathReservoir dstReservoir,
+    PathReservoir srcReservoir, inout SampleGenerator sg, float misWeight, bool forceMerge)
+{
+    bool selected = dstReservoir.merge(dstIntegrand, dstJacobian, srcReservoir, sg, misWeight, forceMerge);
+    if (forceMerge)
+    {
+        if (!selected) dstReservoir.F = 0.f;
+        dstReservoir.M = srcReservoir.M;
+        dstReservoir.weight = srcReservoir.weight;
+    }
+    return selected;
+}
+
 bool shiftAndMergeReservoir<let IsTemporalReuse : int>(inout float4 dstMass, inout float4 srcMass,
     const RestirPathTracerParams params, bool temporalUpdateForDynamicScene, out float dstJacobian,
     const ShadingData dstPrimarySd, inout PathReservoir dstReservoir, const ShadingData srcPrimarySd, PathReservoir srcReservoir,
@@ -355,15 +368,7 @@ bool shiftAndMergeReservoir<let IsTemporalReuse : int>(inout float4 dstMass, ino
     float3 dstIntegrand = computeShiftedIntegrand<IsTemporalReuse>(dstMass, srcMass, params, dstJacobian, dstPrimarySd, srcPrimarySd,
         srcReservoir, evalVisibility);
     dstJacobian *= survivalJacobian;
-    bool selected = dstReservoir.merge(dstIntegrand, dstJacobian, srcReservoir, sg, misWeight, forceMerge);
-
-    if (forceMerge)
-    {
-        if (!selected) dstReservoir.F = 0.f;
-        dstReservoir.M = srcReservoir.M;
-        dstReservoir.weight = srcReservoir.weight;
-    }
-    return selected;
+    return mergeEvaluatedShift(dstIntegrand, dstJacobian, dstReservoir, srcReservoir, sg, misWeight, forceMerge);
 }
 
 bool shiftAndMergeReservoir<let IsTemporalReuse : int>(const RestirPathTracerParams params, bool temporalUpdateForDynamicScene, out float dstJacobian,

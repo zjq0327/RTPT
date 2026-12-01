@@ -19,9 +19,6 @@ import Rendering.Materials.MaterialShading;
 */
 struct PathReusePass
 {
-    static const uint kNeighborOffsetCount = NEIGHBOR_OFFSET_COUNT;
-    static const uint kNeighborOffsetMask = kNeighborOffsetCount - 1;
-
     // Resources
     RestirPathTracerParams params;                        ///< Runtime parameters.
 
@@ -239,7 +236,6 @@ struct PathReusePass
             /////////////////////
             else
             {
-                float chosen_Jacobian = 1.f;
 
                 bool selected;
 
@@ -249,57 +245,22 @@ struct PathReusePass
                     selected = shiftAndMergeReservoir<1>(params, doTemporalUpdateForDynamicScene, dstJacobian, centralPrimarySd, dstReservoir,
                         temporalPrimarySd, temporalReservoir, true, sg);
 
-                if (selected)
-                {
-                    chooseCurrent = false;
-                    chosen_Jacobian = dstJacobian;
-                }
+                if (selected) chooseCurrent = false;
 
                 // MIS weight
-                if (dstReservoir.weight > 0 && ReSTIRMISKind(kTemporalReSTIRMISKind) != ReSTIRMISKind::ConstantBiased && !gNoResamplingForTemporalReuse)
+                if (chooseCurrent && dstReservoir.weight > 0 && ReSTIRMISKind(kTemporalReSTIRMISKind) != ReSTIRMISKind::ConstantBiased && !gNoResamplingForTemporalReuse)
                 {
-                    if (chooseCurrent) // need to know prev pdf 
+                    float count = currentM;
+                    float prefixJacobian = 1.f;
+                    float3 prefixIntegrand = computeShiftedIntegrand<1>(params, prefixJacobian, temporalPrimarySd,
+                        centralPrimarySd, dstReservoir, true, true);
+                    const float prefixPdf = PathReservoir::toScalar(prefixIntegrand) * prefixJacobian;
+                    if (prefixPdf > 0.f)
                     {
-                        float count = currentM;
-                        float prefixJacobian = 1.f;
-
-                        // compute two shifts
-
-                        int shiftCount = 1;
-                        float prefix_approxPdf;
-
-                        float3 prefixIntegrand = computeShiftedIntegrand<1>(params, prefixJacobian, temporalPrimarySd,
-                            centralPrimarySd, dstReservoir, true, true);
-                        prefix_approxPdf = PathReservoir::toScalar(prefixIntegrand) * prefixJacobian;
-
-                        if (prefix_approxPdf > 0.f)
-                        {
-                            count += temporalReservoir.M;
-                        }
-
-                        float misWeight = 1.f / max(1.f, count);
-                        if (ReSTIRMISKind(kSpatialReSTIRMISKind) == ReSTIRMISKind::Constant)
-                            misWeight = PathReservoir::toScalar(dstReservoir.F) / (PathReservoir::toScalar(dstReservoir.F) * currentM + prefix_approxPdf * temporalReservoir.M);
-                        dstReservoir.weight *= dstReservoir.M * misWeight;
+                        count += temporalReservoir.M;
                     }
-                    else // have already computed everything
-                    {
-                        float count = currentM;
-
-                        // compute the other shift
-                        if (ReSTIRMISKind(kSpatialReSTIRMISKind) == ReSTIRMISKind::Constant)
-                        {
-                            float sum_pdf = PathReservoir::toScalar(temporalReservoir.F) / chosen_Jacobian;
-
-                            float misWeight = (PathReservoir::toScalar(temporalReservoir.F) / chosen_Jacobian) / (sum_pdf * temporalReservoir.M + PathReservoir::toScalar(dstReservoir.F) * currentM);
-
-                            if (ReSTIRMISKind(kSpatialReSTIRMISKind) == ReSTIRMISKind::ConstantBinary)
-                            {
-                                misWeight = 1.f / max(1.f, count);
-                            }
-                            dstReservoir.weight *= dstReservoir.M * misWeight;
-                        }
-                    }
+                    const float misWeight = 1.f / max(1.f, count);
+                    dstReservoir.weight *= dstReservoir.M * misWeight;
                 }
 
                 dstReservoir.finalizeRIS();

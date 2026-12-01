@@ -71,6 +71,9 @@
   <ItemGroup>
     <ClCompile Include="RTPT.cpp" />
     <ClCompile Include="RTPTPG.cpp" />
+    <ClCompile Include="RTPTSpatial.cpp" />
+    <RTPTPairingImage Include="Data\PairedReusePattern\**\*.png" />
+    <RTPTPairingImage Include="Data\PairedReusePattern\LICENSE.md" Condition="Exists('Data\PairedReusePattern\LICENSE.md')" />
     <ClCompile Include="RTPTSharc.cpp" />
     <SharcSharedShader Include="..\ReSTIRPTPass\SharcCache.slang;..\ReSTIRPTPass\SharcInvalidate.cs.slang;..\ReSTIRPTPass\SharcResolve.cs.slang;..\ReSTIRPTPass\SharcUpdate.cs.slang" />
     <SharcSdkFile Include="..\ReSTIRPTPass\ThirdParty\SHARC\*.h;..\ReSTIRPTPass\ThirdParty\SHARC\License.md" />
@@ -86,6 +89,7 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="DeployRTPTData" BeforeTargets="Build">
+    <Copy SourceFiles="@(RTPTPairingImage)" DestinationFiles="@(RTPTPairingImage->'$(OutDir)Data\RTPT\PairedReusePattern\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(SharcSharedShader)" DestinationFolder="$(OutDir)Shaders\RenderPasses\ReSTIRPTPass" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(SharcSdkFile)" DestinationFolder="$(OutDir)Shaders\RenderPasses\ReSTIRPTPass\ThirdParty\SHARC" SkipUnchangedFiles="true" />
     <Copy SourceFiles="..\..\Mogwai\Data\RTPTFixedX1.py" DestinationFolder="$(OutDir)Data" SkipUnchangedFiles="true" />

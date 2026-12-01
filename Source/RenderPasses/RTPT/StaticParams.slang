@@ -34,7 +34,6 @@ static const TexLODMode kPrimaryLodMode = TexLODMode(PRIMARY_LOD_MODE);
 static const uint kColorFormat = COLOR_FORMAT;
 static const uint kMISHeuristic = MIS_HEURISTIC;
 static const float kMISPowerExponent = MIS_POWER_EXPONENT;
-static const uint kSpatialReSTIRMISKind = SPATIAL_RESTIR_MIS_KIND;
 static const uint kTemporalReSTIRMISKind = TEMPORAL_RESTIR_MIS_KIND;
 static const bool kTemporalUpdateForDynamicScene = TEMPORAL_UPDATE_FOR_DYNAMIC_SCENE;
 static const int kMaximumPathLength = 15;

@@ -9,11 +9,13 @@
 namespace
 {
     const char kDesc[] = "ReSTIR path tracer with fixed first-hit reconnection";
+    constexpr int kPairedSpatialRadius = 20;
 
     const std::string kGeneratePathsFilename = "RenderPasses/RTPT/GeneratePaths.cs.slang";
     const std::string kTracePassFilename = "RenderPasses/RTPT/TracePass.cs.slang";
     const std::string kReflectTypesFile = "RenderPasses/RTPT/ReflectTypes.cs.slang";
     const std::string kSpatialReusePassFile = "RenderPasses/RTPT/SpatialReuse.cs.slang";
+    const std::string kSpatialPrecomputeFile = "RenderPasses/RTPT/SpatialPrecomputeShiftBuffer.cs.slang";
     const std::string kTemporalReusePassFile = "RenderPasses/RTPT/TemporalReuse.cs.slang";
 
     // Render pass inputs and outputs.
@@ -86,12 +88,6 @@ namespace
         { (uint32_t)MISHeuristic::PowerExp, "Power heuristic" },
     };
 
-    const Gui::DropdownList kSpatialReusePatternList =
-    {
-        { (uint32_t)SpatialReusePattern::Default, std::string("Default")},
-        { (uint32_t)SpatialReusePattern::SmallWindow, std::string("Small Window")},
-    };
-
     const Gui::DropdownList kEmissiveSamplerList =
     {
         { (uint32_t)EmissiveLightSamplerType::Uniform, "Uniform" },
@@ -154,9 +150,6 @@ namespace
     const std::string kNoResamplingForTemporalReuse = "noResamplingForTemporalReuse";
     const std::string kSpatialNeighborCount = "spatialNeighborCount";
     const std::string kFeatureBasedRejection = "featureBasedRejection";
-    const std::string kSpatialReusePattern = "spatialReusePattern";
-    const std::string kSmallWindowRestirWindowRadius = "smallWindowRestirWindowRadius";
-    const std::string kSpatialReuseRadius = "spatialReuseRadius";
     const std::string kUseDirectLighting = "useDirectLighting";
     const std::string kSeparatePathBSDF = "separatePathBSDF";
     const std::string kCandidateSamples = "candidateSamples";
@@ -167,7 +160,6 @@ namespace
         kEnableTemporalReuse, kEnableSpatialReuse, kUseBSDFSampling, "pgSpatialCachePrimary"
     };
 
-    const uint32_t kNeighborOffsetCount = 8192;
 }
 
 // Don't remove this. it's required for hot-reload to function properly
@@ -315,11 +307,10 @@ RTPT::RTPT(const Dictionary& dict)
     // Create sample generator.
     mpSampleGenerator = SampleGenerator::create(mStaticParams.sampleGenerator);
 
-    // Create neighbor offset texture.
-    mpNeighborOffsets = createNeighborOffsetTexture(kNeighborOffsetCount);
-
     // Create programs.
     auto defines = mStaticParams.getDefines(*this);
+    auto spatialDefines = defines;
+    spatialDefines.add("SPATIAL_NEIGHBOR_COUNT", std::to_string(mSpatialNeighborCount));
 
     mpGeneratePaths = ComputePass::create(kGeneratePathsFilename, "main", defines, false);
     mpReflectTypes = ComputePass::create(kReflectTypesFile, "main", defines, false);
@@ -333,7 +324,13 @@ RTPT::RTPT(const Dictionary& dict)
     {
         Program::Desc desc;
         desc.addShaderLibrary(kSpatialReusePassFile).csEntry("main").setShaderModel("6_5");
-        mpSpatialReusePass = ComputePass::create(desc, defines, false);
+        mpSpatialReusePass = ComputePass::create(desc, spatialDefines, false);
+    }
+
+    {
+        Program::Desc desc;
+        desc.addShaderLibrary(kSpatialPrecomputeFile).csEntry("main").setShaderModel("6_5");
+        mpSpatialPrecomputePass = ComputePass::create(desc, spatialDefines, false);
     }
 
     {
@@ -427,9 +424,6 @@ bool RTPT::parseDictionary(const Dictionary& dict)
         else if (key == kNoResamplingForTemporalReuse) mNoResamplingForTemporalReuse = value;
         else if (key == kSpatialNeighborCount) mSpatialNeighborCount = value;
         else if (key == kFeatureBasedRejection) mFeatureBasedRejection = value;
-        else if (key == kSpatialReusePattern) mSpatialReusePattern = static_cast<SpatialReusePattern>(static_cast<uint32_t>(value));
-        else if (key == kSmallWindowRestirWindowRadius) mSmallWindowRestirWindowRadius = value;
-        else if (key == kSpatialReuseRadius) mSpatialReuseRadius = value;
         else if (key == kUseDirectLighting) mUseDirectLighting = value;
         else if (key == kSeparatePathBSDF) mStaticParams.separatePathBSDF = value;
         else if (key == kCandidateSamples) mStaticParams.candidateSamples = value;
@@ -452,6 +446,9 @@ bool RTPT::parseDictionary(const Dictionary& dict)
             mTemporalUpdateOverride = true;
         }
         else if (key == kEnableRayStats) mEnableRayStats = value;
+        // Old graphs may still serialize these keys. They now use the fixed Paired preset.
+        else if (key == "spatialReusePattern" || key == "smallWindowRestirWindowRadius" || key == "spatialReuseRadius" ||
+            key == "pairedPrecompute" || key == "pairedValidateShift") continue;
         else if (key == kTemporalMisKind || key == kSpatialMisKind || key == "sharcUseCache" || key == "sharcTemporalUseCache" ||
             std::find(std::begin(kAlwaysEnabledOptions), std::end(kAlwaysEnabledOptions), key) != std::end(kAlwaysEnabledOptions)) continue;
         else logWarning("Unknown field '" + key + "' in RTPT dictionary");
@@ -498,6 +495,11 @@ void RTPT::validateOptions()
 {
     mStaticParams.candidateSamples = std::clamp(mStaticParams.candidateSamples, 1u, kMaxSamplesPerPixel);
     mNumSpatialRounds = std::clamp(mNumSpatialRounds, 1, 5);
+    if (mSpatialNeighborCount > 0 && mSpatialNeighborCount != kPairedSpatialNeighborCount)
+    {
+        logWarning("Using the RTPT Paired preset with " + std::to_string(kPairedSpatialNeighborCount) + " neighbors.");
+    }
+    mSpatialNeighborCount = mSpatialNeighborCount > 0 ? kPairedSpatialNeighborCount : 0;
     if (mParams.specularRoughnessThreshold < 0.f || mParams.specularRoughnessThreshold > 1.f)
     {
         logError("'specularRoughnessThreshold' has invalid value. Clamping to range [0,1].");
@@ -597,9 +599,6 @@ Dictionary RTPT::getScriptingDictionary()
     d[kNoResamplingForTemporalReuse] = mNoResamplingForTemporalReuse;
     d[kSpatialNeighborCount] = mSpatialNeighborCount;
     d[kFeatureBasedRejection] = mFeatureBasedRejection;
-    d[kSpatialReusePattern] = uint32_t(mSpatialReusePattern);
-    d[kSmallWindowRestirWindowRadius] = mSmallWindowRestirWindowRadius;
-    d[kSpatialReuseRadius] = mSpatialReuseRadius;
     d[kUseDirectLighting] = mUseDirectLighting;
     d[kSeparatePathBSDF] = mStaticParams.separatePathBSDF;
     d[kCandidateSamples] = mStaticParams.candidateSamples;
@@ -681,6 +680,7 @@ void RTPT::setScene(RenderContext* pRenderContext, const Scene::SharedPtr& pScen
         mpReflectTypes->getProgram()->addDefines(defines);
 
         mpSpatialReusePass->getProgram()->addDefines(defines);
+        mpSpatialPrecomputePass->getProgram()->addDefines(defines);
         mpTemporalReusePass->getProgram()->addDefines(defines);
 
         validateOptions();
@@ -745,7 +745,14 @@ void RTPT::execute(RenderContext* pRenderContext, const RenderData& renderData)
         if (mReservoirFrameCount > 0)
             PathReusePass(pRenderContext, restir_i, renderData, true, 0, false);
         for (int spatialRoundId = 0; spatialRoundId < mNumSpatialRounds; spatialRoundId++)
+        {
+            if (mSpatialNeighborCount > 0)
+            {
+                const auto& input = spatialRoundId % 2 == 0 ? mpOutputReservoirs : mpTemporalReservoirs[restir_i];
+                precomputeSpatialShifts(pRenderContext, renderData, input, spatialRoundId);
+            }
             PathReusePass(pRenderContext, restir_i, renderData, false, spatialRoundId, spatialRoundId == mNumSpatialRounds - 1);
+        }
 
         if (restir_i == numPasses - 1) mReservoirFrameCount++;
         if (mNumSpatialRounds % 2 == 0)
@@ -809,30 +816,6 @@ void RTPT::renderUI(Gui::Widgets& widget)
     }
 }
 
-Texture::SharedPtr RTPT::createNeighborOffsetTexture(uint32_t sampleCount)
-{
-    std::unique_ptr<int8_t[]> offsets(new int8_t[sampleCount * 2]);
-    const int R = 254;
-    const float phi2 = 1.f / 1.3247179572447f;
-    float u = 0.5f;
-    float v = 0.5f;
-    for (uint32_t index = 0; index < sampleCount * 2;)
-    {
-        u += phi2;
-        v += phi2 * phi2;
-        if (u >= 1.f) u -= 1.f;
-        if (v >= 1.f) v -= 1.f;
-
-        float rSq = (u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f);
-        if (rSq > 0.25f) continue;
-
-        offsets[index++] = int8_t((u - 0.5f) * R);
-        offsets[index++] = int8_t((v - 0.5f) * R);
-    }
-
-    return Texture::create1D(sampleCount, ResourceFormat::RG8Snorm, 1, 1, offsets.get());
-}
-
 bool RTPT::renderRenderingUI(Gui::Widgets& widget)
 {
     bool dirty = false;
@@ -867,18 +850,15 @@ bool RTPT::renderRenderingUI(Gui::Widgets& widget)
         if (auto group = widget.group("Spatial reuse controls", true))
         {
             dirty |= group.var("Num Spatial Rounds", mNumSpatialRounds, 1, 5);
-            dirty |= group.dropdown("Spatial Reuse Pattern", kSpatialReusePatternList, reinterpret_cast<uint32_t&>(mSpatialReusePattern));
             dirty |= group.checkbox("Feature-based rejection", mFeatureBasedRejection);
-
-            if (SpatialReusePattern(mSpatialReusePattern) == SpatialReusePattern::SmallWindow)
-            {
-                dirty |= group.var("Window radius", mSmallWindowRestirWindowRadius, 0u, 32u);
-            }
-            else
-            {
-                dirty |= group.var("Spatial Neighbor Count", mSpatialNeighborCount, 0, 6);
-                dirty |= group.var("Spatial Reuse Radius", mSpatialReuseRadius, 0.f, 100.f);
-            }
+            static const Gui::DropdownList counts = {
+                {0, "0"},
+                {kPairedSpatialNeighborCount, std::to_string(kPairedSpatialNeighborCount)}
+            };
+            uint32_t count = uint32_t(mSpatialNeighborCount);
+            dirty |= group.dropdown("Spatial Neighbor Count", counts, count);
+            mSpatialNeighborCount = int(count);
+            group.text("Paired precomputed shifts (radius " + std::to_string(kPairedSpatialRadius) + ")");
         }
 
         if (auto group = widget.group("Temporal reuse controls", true))
@@ -1096,11 +1076,16 @@ void RTPT::updatePrograms()
     mpTracePass->addDefine("PG_GENERATE_STATS", mEnablePG && mPGGenerateStats ? "1" : "0");
     mpTemporalReusePass->addDefine("PG_TEMPORAL_STATS", mEnablePG && mPGTemporalStats ? "1" : "0");
     mpSpatialReusePass->addDefine("PG_SPATIAL_STATS", mEnablePG && mPGSpatialStats ? "1" : "0");
+    mpSpatialPrecomputePass->addDefine("PG_SPATIAL_STATS", mEnablePG && mPGSpatialStats ? "1" : "0");
+    const auto neighborCount = std::to_string(mSpatialNeighborCount);
+    mpSpatialReusePass->addDefine("SPATIAL_NEIGHBOR_COUNT", neighborCount);
+    mpSpatialPrecomputePass->addDefine("SPATIAL_NEIGHBOR_COUNT", neighborCount);
 
     // Update program specialization. This is done through defines in lieu of specialization constants.
     mpGeneratePaths->getProgram()->addDefines(defines);
     mpTracePass->getProgram()->addDefines(defines);
     mpReflectTypes->getProgram()->addDefines(defines);
+    mpSpatialPrecomputePass->getProgram()->addDefines(defines);
     mpSpatialReusePass->getProgram()->addDefines(defines);
     mpTemporalReusePass->getProgram()->addDefines(defines);
 
@@ -1109,6 +1094,7 @@ void RTPT::updatePrograms()
     mpGeneratePaths->setVars(nullptr);
     mpTracePass->setVars(nullptr);
     mpReflectTypes->setVars(nullptr);
+    mpSpatialPrecomputePass->setVars(nullptr);
     mpSpatialReusePass->setVars(nullptr);
     mpTemporalReusePass->setVars(nullptr);
 
@@ -1138,6 +1124,7 @@ void RTPT::prepareResources(RenderContext* pRenderContext, const RenderData& ren
     uint32_t tileCount = mParams.screenTiles.x * mParams.screenTiles.y;
     const uint32_t reservoirCount = tileCount * kScreenTileDim.x * kScreenTileDim.y;
     const uint32_t screenPixelCount = mParams.frameDim.x * mParams.frameDim.y;
+    preparePairedSpatialResources(screenPixelCount);
     const uint32_t sampleCount = reservoirCount; // we are effectively only using 1spp for ReSTIR
 
     auto var = mpReflectTypes->getRootVar();
@@ -1305,6 +1292,7 @@ bool RTPT::prepareLighting(RenderContext* pRenderContext)
         auto defines = mpEmissiveSampler->getDefines();
         if (mpTracePass->getProgram()->addDefines(defines)) mRecompile = true;
         if (mpSpatialReusePass->getProgram()->addDefines(defines)) mRecompile = true;
+        if (mpSpatialPrecomputePass->getProgram()->addDefines(defines)) mRecompile = true;
         if (mpTemporalReusePass->getProgram()->addDefines(defines)) mRecompile = true;
     }
 
@@ -1599,15 +1587,10 @@ void RTPT::PathReusePass(RenderContext* pRenderContext, uint32_t restir_i, const
         if (mEnablePG)
         {
             mPGSpatialBoundVersions.push_back(mPGSnapshots[mPGCurrent].version);
-            if (mPGSpatialStats) root["pgSpatialCounts"] = mpPGSpatialCounts;
+            if (mPGSpatialStats && mSpatialNeighborCount > 0) root["pgSpatialCounts"] = mpPGSpatialCounts;
         }
-        var["gSpatialReusePattern"] = uint32_t(mSpatialReusePattern);
-        var["gNeighborCount"] = mSpatialNeighborCount;
-        var["gGatherRadius"] = mSpatialReuseRadius;
+        if (mSpatialNeighborCount > 0) bindPairedSpatialBuffers(root);
         var["gSpatialRoundId"] = spatialRoundId;
-        var["gSmallWindowRadius"] = mSmallWindowRestirWindowRadius;
-        var["gFeatureBasedRejection"] = mFeatureBasedRejection;
-        var["neighborOffsets"] = mpNeighborOffsets;
     }
     const auto& directLighting = renderData[kInputDirectLighting];
     var["directLighting"] = directLighting ? directLighting->asTexture() : nullptr;
@@ -1656,7 +1639,6 @@ Program::DefineList RTPT::StaticParams::getDefines(const RTPT& owner) const
     defines.add("MIS_HEURISTIC", std::to_string((uint32_t)misHeuristic));
     defines.add("MIS_POWER_EXPONENT", std::to_string(misPowerExponent));
     defines.add("_USE_DETERMINISTIC_BSDF", useDeterministicBSDF ? "1" : "0");
-    defines.add("NEIGHBOR_OFFSET_COUNT", std::to_string(kNeighborOffsetCount));
     defines.add("SHIFT_STRATEGY", std::to_string(uint32_t(ShiftMapping::Reconnection)));
     defines.add("PATH_SAMPLING_MODE", std::to_string(uint32_t(PathSamplingMode::ReSTIR)));
 
@@ -1680,7 +1662,6 @@ Program::DefineList RTPT::StaticParams::getDefines(const RTPT& owner) const
     defines.add("OUTPUT_NRD_DATA", "0");
     defines.add("OUTPUT_NRD_ADDITIONAL_DATA", "0");
 
-    defines.add("SPATIAL_RESTIR_MIS_KIND", std::to_string((uint32_t)spatialMisKind));
     defines.add("TEMPORAL_RESTIR_MIS_KIND", std::to_string((uint32_t)temporalMisKind));
 
     defines.add("TEMPORAL_UPDATE_FOR_DYNAMIC_SCENE", temporalUpdateForDynamicScene ? "1" : "0");
