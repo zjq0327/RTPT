@@ -44,7 +44,7 @@ struct PathBuilder
         reservoir.pathFlags.insertLightType(lightType);
         reservoir.F = F;
         reservoir.rcVertexIrradiance[0] = incident;
-        reservoir.rcVertexWi[0] = wi;
+        reservoir.setRcVertexWi(wi);
         reservoir.rcVertexHit = rcVertexHit;
         reservoir.rcRandomSeed = cachedRandomSeed;
         reservoir.lightPdfOrSharcSurvival = lightPdfOrSharcSurvival;

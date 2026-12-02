@@ -1372,7 +1372,7 @@ struct PathTracer
         path.previousDiffuse = flags.sharcRootDiffuseLobe();
         path.previousRoughness = sd.linearRoughness;
         path.origin = sd.computeNewRayOrigin(!flags.decodeIsTransmissionEvent(false));
-        if (!generateScatterRayGivenDirection(sd, history.rcVertexWi[0], path)) return false;
+        if (!generateScatterRayGivenDirection(sd, history.getRcVertexWi(), path)) return false;
         path.sg = SampleGenerator(history.rcRandomSeed);
         return true;
     }
@@ -1450,7 +1450,7 @@ struct PathTracer
 
                 if (validSample && visible)
                 {
-                    tempPathReservoir.rcVertexWi[0] = ls.dir;
+                    tempPathReservoir.setRcVertexWi(ls.dir);
                     tempPathReservoir.rcVertexIrradiance[0] = ls.Li * ls.pdf;
                     tempPathReservoir.pathFlags.insertLightType(ls.lightType);
                     tempPathReservoir.lightPdfOrSharcSurvival = ls.pdf;
@@ -1474,7 +1474,7 @@ struct PathTracer
                 path.setLightSampled(sampleUpperHemisphere, sampleLowerHemisphere);
 
                 // start from path length
-                float3 scatterDir = tempPathReservoir.rcVertexWi[0];
+                float3 scatterDir = tempPathReservoir.getRcVertexWi();
                 path.pathBuilder.rcVertexLength = rcVertexLength;
                 path.origin = rcVertexSd.computeNewRayOrigin(!tempPathReservoir.pathFlags.decodeIsTransmissionEvent(false));
 

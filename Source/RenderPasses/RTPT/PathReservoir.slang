@@ -13,6 +13,8 @@ import Params;
 import Utils.Math.PackedFormats;
 
 static const int kRcAttrCount = 1;
+// The SNORM encoder never emits -32768. Packed zero itself represents +Z.
+static const uint kPackedZeroDirection = 0x80008000u;
 
 struct ReSTIRPathFlags
 {
@@ -197,7 +199,7 @@ struct TriMeshHitInfo
     }
 };
 
-// Fixed reconnection layout: 72 bytes per reservoir.
+// Fixed reconnection layout: 64 bytes per reservoir.
 struct PathReservoir
 {
     float M = 0.f; // this is a float, because temporal history length is allowed to be a fraction. 
@@ -207,8 +209,19 @@ struct PathReservoir
     float3 F = 0.f; // cached integrand (always updated after a new path is chosen in RIS)
     float lightPdfOrSharcSurvival; // isSharcTerminal() selects the conditional suffix roulette survival probability.
     TriMeshHitInfo rcVertexHit; // hitinfo of the reconnection vertex
-    float3 rcVertexWi[kRcAttrCount]; // incident direction on reconnection vertex
+    uint packedRcVertexWi; // Octahedral 2x16-bit direction at the reconnection vertex.
     float3 rcVertexIrradiance[kRcAttrCount]; // sampled irradiance on reconnection vertex
+
+    float3 getRcVertexWi()
+    {
+        return packedRcVertexWi == kPackedZeroDirection ? float3(0.f) : decodeNormal2x16(packedRcVertexWi);
+    }
+
+    [mutating]
+    void setRcVertexWi(float3 wi)
+    {
+        packedRcVertexWi = any(wi != 0.f) ? encodeNormal2x16(wi) : kPackedZeroDirection;
+    }
 
     [mutating]
     void init()
@@ -219,6 +232,7 @@ struct PathReservoir
         pathFlags.insertRcVertexLength(kMaximumPathLength);
         F = 0.f;
         lightPdfOrSharcSurvival = 0.f;
+        packedRcVertexWi = kPackedZeroDirection;
 
         // set rcVertex as invalid
         rcVertexHit.instanceID = 0xffffffff;
@@ -275,7 +289,7 @@ struct PathReservoir
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
             lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
-            rcVertexWi[0] = inReservoir.rcVertexWi[0];
+            packedRcVertexWi = inReservoir.packedRcVertexWi;
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];
             F = in_F;
@@ -302,7 +316,7 @@ struct PathReservoir
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
             lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
-            rcVertexWi[0] = inReservoir.rcVertexWi[0];
+            packedRcVertexWi = inReservoir.packedRcVertexWi;
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];
             F = in_F;
@@ -329,7 +343,7 @@ struct PathReservoir
             pathFlags = inReservoir.pathFlags;
             rcRandomSeed = inReservoir.rcRandomSeed;
             lightPdfOrSharcSurvival = inReservoir.lightPdfOrSharcSurvival;
-            rcVertexWi[0] = inReservoir.rcVertexWi[0];
+            packedRcVertexWi = inReservoir.packedRcVertexWi;
             rcVertexHit = inReservoir.rcVertexHit;
             rcVertexIrradiance[0] = inReservoir.rcVertexIrradiance[0];
             F = inReservoir.F;

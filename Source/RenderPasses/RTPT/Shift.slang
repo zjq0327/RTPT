@@ -92,7 +92,7 @@ float3 computeShiftedIntegrandReconnection<let IsTemporalReuse : int>(inout floa
 
     HitInfo rcVertexHit = srcReservoir.rcVertexHit.getHitInfo();
     float3 rcVertexIrradiance = srcReservoir.rcVertexIrradiance[0];
-    float3 rcVertexWi = srcReservoir.rcVertexWi[0];
+    float3 rcVertexWi = srcReservoir.getRcVertexWi();
     bool rcVertexHitExists = rcVertexHit.isValid();
 
     bool isTransmission = srcReservoir.pathFlags.decodeIsTransmissionEvent(true);
