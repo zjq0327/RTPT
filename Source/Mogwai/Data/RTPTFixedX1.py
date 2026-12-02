@@ -45,7 +45,11 @@ def render_graph_rtpt_fixed_x1(denoise=True, path_options=None):
 
     if denoise:
         falcor.loadRenderPassLibrary("NRDPass.dll")
-        nrd = falcor.createPass("NRD", {"worldSpaceMotion": True})
+        nrd = falcor.createPass("NRD", {
+            "worldSpaceMotion": True,
+            "specularLobeAngleFraction": 0.9,
+            "specularLobeAngleSlack": 5.0,
+        })
         if "worldSpaceMotion" not in nrd.getDictionary():
             raise RuntimeError("RTPTFixedX1 needs the RELAX-enabled NRDPass for denoising.")
         graph.addPass(nrd, "NRD")
