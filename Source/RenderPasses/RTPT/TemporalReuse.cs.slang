@@ -1,79 +1,20 @@
 /***************************************************************************
  # Copyright (c) 2022, Daqi Lin.  All rights reserved.
  **************************************************************************/
-import Params;
+import TemporalHistory;
+import StaticParams;
 import Shift;
-import Scene.HitInfo;
-import PathReservoir;
 import PathTracer;
-import RenderPasses.Shared.Denoising.NRDBuffers;
+import PathReservoir;
 import Scene.Scene;
+import Scene.HitInfo;
+import Scene.ShadingData;
+import RenderPasses.Shared.Denoising.NRDBuffers;
 import Utils.Debug.PixelDebug;
 import Rendering.Utils.PixelStats;
-import Utils.Sampling.TinyUniformSampleGenerator;
-import Utils.Math.Ray;
-import LoadShadingData;
-import Rendering.Materials.MaterialShading;
 
-/** TODO.
-*/
-struct PathReusePass
+extension TemporalHistoryData
 {
-    // Resources
-    RestirPathTracerParams params;                        ///< Runtime parameters.
-
-    Texture2D<PackedHitInfo> vbuffer;                     ///< Fullscreen V-buffer for the primary hits.
-    Texture2D<PackedHitInfo> temporalVbuffer;
-    Texture2D<float2> motionVectors;
-
-    RWTexture2D<float4> outputColor;                      ///< Output resolved color.
-    RWStructuredBuffer<PathReservoir> outputReservoirs;    // reservoir for next pass
-    RWStructuredBuffer<PathReservoir> temporalReservoirs;  // reservoir from previous frame
-
-    Texture2D<float4> directLighting;                  
-    bool useDirectLighting;
-
-    int  gNumSpatialRounds;
-
-    bool gIsLastRound;
-    bool gEnableTemporalReprojection;
-
-    float gTemporalHistoryLength;
-    bool gNoResamplingForTemporalReuse;
-
-    bool isValidPackedHitInfo(PackedHitInfo packed)
-    {
-        return packed.x != 0;
-    }
-
-    bool isValidScreenRegion(int2 pixel) { return all(pixel >= 0 && pixel < params.frameDim); }
-
-    ShadingData getPixelShadingData(int2 pixel, out PackedHitInfo PrimaryHitPacked)
-    {
-        ShadingData sd = {};
-        Ray ray = gScene.camera.computeRayPinhole(pixel, params.frameDim);
-        PrimaryHitPacked = vbuffer[pixel];
-        if (isValidPackedHitInfo(PrimaryHitPacked))
-        {
-            HitInfo PrimaryHit; PrimaryHit.unpack(PrimaryHitPacked);
-            sd = loadShadingData(PrimaryHit, -ray.dir, true);
-        }
-        return sd;
-    }
-
-    ShadingData getPixelTemporalShadingData(int2 pixel, out PackedHitInfo PrimaryHitPacked)
-    {
-        ShadingData sd = {};
-        Ray ray = gScene.camera.computeRayPinholePrevFrame(pixel, params.frameDim);
-        PrimaryHitPacked = temporalVbuffer[pixel];
-        if (isValidPackedHitInfo(PrimaryHitPacked))
-        {
-            HitInfo PrimaryHit; PrimaryHit.unpack(PrimaryHitPacked);
-            sd = loadShadingData(PrimaryHit, -ray.dir, true);
-        }
-        return sd;
-    }
-
     void finishTemporalPixel(uint2 pixel, ShadingData sd, PathReservoir winner)
     {
         if (!gIsLastRound) return;
@@ -85,216 +26,85 @@ struct PathReusePass
             gPathTracer.writeNRDReservoir(pixel, sd, winner, gPathTracer.nrdDeltaDirect[pixel]);
     }
 
-    /*
-    * Build a reservoir of paths whose suffix can be merged to a pixel's prefix.
-    * This method is optimized for small windows such that we can run the entire
-    * algorithm in one pass.
-    */
-    void ReSTIR(const uint2 pixel)
+    void mergeHistory(uint2 pixel)
     {
-        var sg = TinyUniformSampleGenerator(pixel, (kCandidateSamples + 1 + gNumSpatialRounds) * params.seed + kCandidateSamples);
-
-        // Compute offset into per-sample buffers. All samples are stored consecutively at this offset.
-        const uint centralOffset = params.getReservoirOffset(pixel);
-        PathReservoir dstReservoir = outputReservoirs[centralOffset];
-        PathReservoir centralReservoir = dstReservoir;
-        float currentM = dstReservoir.M;
-        float3 initialColor = dstReservoir.F * dstReservoir.weight;
-
-        if (ReSTIRMISKind(kTemporalReSTIRMISKind) == ReSTIRMISKind::Talbot)
-        {
-            dstReservoir.init();
-        }
-        else
-        {
-            dstReservoir.prepareMerging();
-        }
-
-        PackedHitInfo centralPrimaryHitPacked;
-        ShadingData centralPrimarySd = getPixelShadingData(pixel, centralPrimaryHitPacked);
-        if (!isValidPackedHitInfo(centralPrimaryHitPacked)) return;
-
-        {
-            bool chooseCurrent = true;
-
-            // color averaging test
-
-            // fetch temporal reservoir
-            int2 prevPixel = pixel;
-
-            bool foundTemporalSurface = true;
-
-            if (gEnableTemporalReprojection)
-            {
-                float2 motionVector = motionVectors[pixel];
-                prevPixel = pixel + motionVector * params.frameDim + (sampleNext2D(sg) * 1.f - 0.f);
-            }
-
-            if (!isValidScreenRegion(prevPixel) || !foundTemporalSurface)
-            {
-                finishTemporalPixel(pixel, centralPrimarySd, centralReservoir);
-                return;
-            }
-
-            PackedHitInfo temporalPrimaryHitPacked;
-            ShadingData temporalPrimarySd = getPixelTemporalShadingData(prevPixel, temporalPrimaryHitPacked);
-            if (!isValidPackedHitInfo(temporalPrimaryHitPacked))
-            {
-                finishTemporalPixel(pixel, centralPrimarySd, centralReservoir);
-                return;
-            }
-
-            bool doTemporalUpdateForDynamicScene = kTemporalUpdateForDynamicScene;
-
-            PathReservoir temporalReservoir = temporalReservoirs[params.getReservoirOffset(prevPixel)];
-
-            temporalReservoir.M = min(gTemporalHistoryLength * currentM, temporalReservoir.M);
-
-            float dstJacobian;
-
-            ///////////////////
-            /// TALBOT RMIS ///
-            ///////////////////
-            if (ReSTIRMISKind(kTemporalReSTIRMISKind) == ReSTIRMISKind::Talbot)
-            {
-                static const int curSampleId = -1;
-                static const int prevSampleId = 0;
-
-                for (int i = curSampleId; i <= prevSampleId; i++)
-                {
-                    float p_sum = 0;
-                    float p_self = 0;
-
-                    PathReservoir tempDstReservoir = dstReservoir;
-
-                    bool possibleToBeSelected = false;
-
-                    if (i == curSampleId)
-                    {
-                        tempDstReservoir = outputReservoirs[centralOffset];
-                        dstJacobian = 1.f;
-                        possibleToBeSelected = tempDstReservoir.weight > 0;
-                    }
-                    else
-                    {
-
-                        possibleToBeSelected = shiftAndMergeReservoir<1>(params, doTemporalUpdateForDynamicScene, dstJacobian, centralPrimarySd, tempDstReservoir,
-                            temporalPrimarySd, temporalReservoir, true, sg, 1.f, true); // "true" means hypothetically selected as the sample
-                    }
-
-                    if (possibleToBeSelected)
-                    {
-                        for (int j = curSampleId; j <= prevSampleId; ++j)
-                        {
-                            if (j == curSampleId)
-                            {
-                                float cur_p = PathReservoir::toScalar(tempDstReservoir.F) * currentM;
-                                p_sum += cur_p;
-                                if (i == curSampleId) p_self = cur_p;
-                            }
-                            else
-                            {
-                                if (i == j)
-                                {
-                                    p_self = PathReservoir::toScalar(temporalReservoir.F) / dstJacobian * temporalReservoir.M;
-                                    p_sum += p_self;
-                                    continue;
-                                }
-
-                                float p_ = 0.f;
-                                float tneighborJacobian;
-
-                                // Fresh already holds its current incident. Only reconnect
-                                // the previous primary surface for this reverse MIS target.
-                                float3 tneighborIntegrand = computeShiftedIntegrand<1>(params, tneighborJacobian, temporalPrimarySd,
-                                    centralPrimarySd, tempDstReservoir, true, true);
-                                p_ = PathReservoir::toScalar(tneighborIntegrand) * tneighborJacobian;
-                                p_sum += p_ * temporalReservoir.M;
-                            }
-                        }
-                    }
-
-                    float misWeight = p_sum == 0.f ? 0.f : p_self / p_sum;
-                    PathReservoir neighborReservoir;
-                    if (i == curSampleId) neighborReservoir = tempDstReservoir;
-                    else neighborReservoir = temporalReservoir;
-
-                    const bool selected = mergeReservoirWithResamplingMIS(params, tempDstReservoir.F, dstJacobian,
-                        dstReservoir, tempDstReservoir, neighborReservoir, sg, false, misWeight);
-#if PG_TEMPORAL_STATS
-                    if (i == prevSampleId && selected) InterlockedAdd(pgTemporalCounts[7], 1u);
-#endif
-                }
-
-                if (dstReservoir.weight > 0)
-                {
-                    dstReservoir.finalizeGRIS();
-                }
-            }
-            /////////////////////
-            /// CONSTANT RMIS ///
-            /////////////////////
-            else
-            {
-
-                bool selected;
-
-                if (gNoResamplingForTemporalReuse)
-                    selected = mergeReservoirNoResampling(params, dstReservoir, temporalReservoir, sg);
-                else
-                    selected = shiftAndMergeReservoir<1>(params, doTemporalUpdateForDynamicScene, dstJacobian, centralPrimarySd, dstReservoir,
-                        temporalPrimarySd, temporalReservoir, true, sg);
-
-                if (selected) chooseCurrent = false;
-
-                // MIS weight
-                if (chooseCurrent && dstReservoir.weight > 0 && ReSTIRMISKind(kTemporalReSTIRMISKind) != ReSTIRMISKind::ConstantBiased && !gNoResamplingForTemporalReuse)
-                {
-                    float count = currentM;
-                    float prefixJacobian = 1.f;
-                    float3 prefixIntegrand = computeShiftedIntegrand<1>(params, prefixJacobian, temporalPrimarySd,
-                        centralPrimarySd, dstReservoir, true, true);
-                    const float prefixPdf = PathReservoir::toScalar(prefixIntegrand) * prefixJacobian;
-                    if (prefixPdf > 0.f)
-                    {
-                        count += temporalReservoir.M;
-                    }
-                    const float misWeight = 1.f / max(1.f, count);
-                    dstReservoir.weight *= dstReservoir.M * misWeight;
-                }
-
-                dstReservoir.finalizeRIS();
-            }
-
-            if (dstReservoir.weight < 0.f || isinf(dstReservoir.weight) || isnan(dstReservoir.weight)) dstReservoir.weight = 0.f;
-            outputReservoirs[centralOffset] = dstReservoir;
-            finishTemporalPixel(pixel, centralPrimarySd, dstReservoir);
-        }
-    }
-
-    /** Entry point for merge pass.
-        \param[in] pixel Pixel coordinates.
-    */
-    void execute(const uint2 _pixel)
-    {
-        const uint2 pixel = _pixel;
-
         if (any(pixel >= params.frameDim)) return;
-
         printSetPixel(pixel);
         logSetPixel(pixel);
 
-        ReSTIR(pixel);
+        PackedHitInfo hit = vbuffer[pixel];
+        if (hit.x == 0) return;
+        var primary = loadTemporalSurface(hit, gScene.camera.computeRayPinhole(pixel, params.frameDim));
+        const uint offset = params.getReservoirOffset(pixel);
+        PathReservoir fresh = outputReservoirs[offset];
+
+        var sg = createSampleGenerator(pixel);
+        int2 prevPixel;
+        PackedHitInfo prevHit;
+        if (!findHistoryPixel(pixel, sg, prevPixel, prevHit))
+        {
+            finishTemporalPixel(pixel, primary, fresh);
+            return;
+        }
+        var prevPrimary = loadTemporalSurface(prevHit, gScene.camera.computeRayPinholePrevFrame(prevPixel, params.frameDim));
+        PathReservoir history = temporalReservoirs[params.getReservoirOffset(prevPixel)];
+        history.M = min(gTemporalHistoryLength * fresh.M, history.M);
+
+        PathReservoir winner = fresh;
+        winner.init();
+
+        // Fresh candidate: evaluate the reverse shift for its Talbot denominator.
+        float freshMisWeight = 0.f;
+        if (fresh.weight > 0.f)
+        {
+            float reverseJacobian;
+            float3 reverseF = computeShiftedIntegrand<1>(params, reverseJacobian, prevPrimary, primary, fresh, true, true);
+            float self = PathReservoir::toScalar(fresh.F) * fresh.M;
+            float sum = self + PathReservoir::toScalar(reverseF) * reverseJacobian * history.M;
+            freshMisWeight = sum == 0.f ? 0.f : self / sum;
+        }
+        winner.mergeWithResamplingMIS(fresh.F, 1.f, fresh, sg, freshMisWeight);
+
+        // History candidate: apply the refreshed suffix to a copy, preserving the original F for MIS.
+        PathReservoir refreshed = history;
+        float survivalJacobian = 1.f;
+        if (kTemporalUpdateForDynamicScene && history.weight != 0.f)
+        {
+            TemporalReplayResult result = temporalReplayResults[replayResultIndex(pixel)];
+            refreshed.rcVertexIrradiance[0] = float3(result.incidentR, result.incidentG, result.incidentB);
+            refreshed.packedRcVertexWi = result.packedWi;
+            refreshed.pathFlags.flags = result.flags;
+            refreshed.lightPdfOrSharcSurvival = result.lightPdfOrSharcSurvival;
+#if USE_RUSSIAN_ROULETTE
+            survivalJacobian = result.survivalJacobian;
+#endif
+        }
+
+        float forwardJacobian;
+        float3 forwardF = computeShiftedIntegrand<1>(params, forwardJacobian, primary, prevPrimary, refreshed, true);
+        forwardJacobian *= survivalJacobian;
+        PathReservoir candidate = winner;
+        bool validShift = mergeEvaluatedShift(forwardF, forwardJacobian, candidate, refreshed, sg, 1.f, true);
+        float historyMisWeight = 0.f;
+        if (validShift)
+        {
+            float self = PathReservoir::toScalar(history.F) / forwardJacobian * history.M;
+            float sum = PathReservoir::toScalar(candidate.F) * fresh.M + self;
+            historyMisWeight = sum == 0.f ? 0.f : self / sum;
+        }
+        bool selectedHistory = winner.mergeWithResamplingMIS(candidate.F, forwardJacobian, candidate, sg, historyMisWeight);
+#if PG_TEMPORAL_STATS
+        if (selectedHistory) InterlockedAdd(pgTemporalCounts[7], 1u);
+#endif
+        if (winner.weight > 0.f) winner.finalizeGRIS();
+        if (winner.weight < 0.f || !isfinite(winner.weight)) winner.weight = 0.f;
+        outputReservoirs[offset] = winner;
+        finishTemporalPixel(pixel, primary, winner);
     }
 };
-
-cbuffer CB
-{
-    PathReusePass gPathReusePass;
-}
 
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 {
-    gPathReusePass.execute(dispatchThreadId.xy);
+    gPathReusePass.mergeHistory(dispatchThreadId.xy);
 }

@@ -89,7 +89,9 @@ private:
     void endFrame(RenderContext* pRenderContext, const RenderData& renderData);
     void generatePaths(RenderContext* pRenderContext, const RenderData& renderData, int sampleId = 0);
     void tracePass(RenderContext* pRenderContext, const RenderData& renderData, const ComputePass::SharedPtr& pass, const std::string& passName, int sampleId);
-    void PathReusePass(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData, bool temporalReuse = false, int spatialRoundId = 0, bool isLastRound = false);
+    void temporalReuse(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData);
+    void dispatchReuse(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData,
+        const ComputePass::SharedPtr& pass, bool isTemporalReuse, int spatialRoundId, bool isLastRound);
 
     /** Static configuration. Changing any of these options require shader recompilation.
     */
@@ -150,7 +152,6 @@ private:
         mUseMaxHistory = true;
         mUseDirectLighting = true;
         mTemporalHistoryLength = 20;
-        mNoResamplingForTemporalReuse = false;
     }
 
     // Cache training depends on transport settings even when the visible path is unchanged.
@@ -268,7 +269,6 @@ private:
     bool                            mUseDirectLighting = true;
 
     int                             mTemporalHistoryLength = 20;
-    bool                            mNoResamplingForTemporalReuse = false;
     int                             mSeedOffset = 0;
 
 
@@ -278,6 +278,7 @@ private:
     Buffer::SharedPtr               mpPairingDeltas, mpPairingSizes;
     Buffer::SharedPtr               mpSpatialNeighborMask, mpPrecomputedShifts;
     ComputePass::SharedPtr          mpSpatialReusePass;      ///< Merges reservoirs.
+    ComputePass::SharedPtr          mpTemporalHistoryRefreshPass;
     ComputePass::SharedPtr          mpTemporalReusePass;      ///< Merges reservoirs.
 
 
@@ -291,6 +292,7 @@ private:
     // enable multiple temporal reservoirs for spp > 1 (multiple ReSTIR chains)
     std::vector<Buffer::SharedPtr>               mpTemporalReservoirs;               ///< Output paths from the path sampling stage.
 
+    Buffer::SharedPtr               mpTemporalReplayResults;  ///< Per-current-pixel suffix data for dynamic temporal updates.
     Texture::SharedPtr              mpTemporalVBuffer;
     Texture::SharedPtr mpNRDDeltaDirect;
     Texture::SharedPtr mpNRDGuideWeights;

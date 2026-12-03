@@ -351,41 +351,6 @@ bool mergeEvaluatedShift(float3 dstIntegrand, float dstJacobian, inout PathReser
     return selected;
 }
 
-bool shiftAndMergeReservoir<let IsTemporalReuse : int>(inout float4 dstMass, inout float4 srcMass,
-    const RestirPathTracerParams params, bool temporalUpdateForDynamicScene, out float dstJacobian,
-    const ShadingData dstPrimarySd, inout PathReservoir dstReservoir, const ShadingData srcPrimarySd, PathReservoir srcReservoir,
-    bool evalVisibility, inout SampleGenerator sg, float misWeight = 1.f, bool forceMerge = false)
-{
-    const bool replayHistory = IsTemporalReuse != 0 && temporalUpdateForDynamicScene && srcReservoir.weight != 0.f;
-    float survivalJacobian = 1.f;
-    if (replayHistory)
-    {
-#if PG_TEMPORAL_STATS
-        InterlockedAdd(pgTemporalCounts[6], 1u);
-#endif
-        survivalJacobian = gPathTracer.traceTemporalUpdate(dstPrimarySd, srcReservoir);
-    }
-    float3 dstIntegrand = computeShiftedIntegrand<IsTemporalReuse>(dstMass, srcMass, params, dstJacobian, dstPrimarySd, srcPrimarySd,
-        srcReservoir, evalVisibility);
-    dstJacobian *= survivalJacobian;
-    return mergeEvaluatedShift(dstIntegrand, dstJacobian, dstReservoir, srcReservoir, sg, misWeight, forceMerge);
-}
-
-bool shiftAndMergeReservoir<let IsTemporalReuse : int>(const RestirPathTracerParams params, bool temporalUpdateForDynamicScene, out float dstJacobian,
-    const ShadingData dstPrimarySd, inout PathReservoir dstReservoir, const ShadingData srcPrimarySd, PathReservoir srcReservoir,
-    bool evalVisibility, inout SampleGenerator sg, float misWeight = 1.f, bool forceMerge = false)
-{
-    float4 dstMass = -1.f, srcMass = -1.f;
-    return shiftAndMergeReservoir<IsTemporalReuse>(dstMass, srcMass, params, temporalUpdateForDynamicScene, dstJacobian, dstPrimarySd,
-        dstReservoir, srcPrimarySd, srcReservoir, evalVisibility, sg, misWeight, forceMerge);
-}
-
-bool mergeReservoirNoResampling(const RestirPathTracerParams params, inout PathReservoir dstReservoir, const PathReservoir srcReservoir, inout SampleGenerator sg)
-{
-    bool selected = dstReservoir.merge(srcReservoir.F, 1.f, srcReservoir, sg, 1.f);
-    return selected;
-}
-
 bool mergeReservoirWithResamplingMIS(const RestirPathTracerParams params, float3 dstIntegrand, float dstJacobian, inout PathReservoir dstReservoir, const PathReservoir tempDstReservoir, const PathReservoir srcReservoir, inout SampleGenerator sg, bool isSpatialReuse, float misWeight = 1.f)
 {
     bool selected = dstReservoir.mergeWithResamplingMIS(dstIntegrand, dstJacobian, tempDstReservoir, sg, misWeight);

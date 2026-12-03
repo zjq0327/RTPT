@@ -16,6 +16,7 @@ namespace
     const std::string kReflectTypesFile = "RenderPasses/RTPT/ReflectTypes.cs.slang";
     const std::string kSpatialReusePassFile = "RenderPasses/RTPT/SpatialReuse.cs.slang";
     const std::string kSpatialPrecomputeFile = "RenderPasses/RTPT/SpatialPrecomputeShiftBuffer.cs.slang";
+    const std::string kTemporalHistoryRefreshFile = "RenderPasses/RTPT/TemporalHistoryRefresh.cs.slang";
     const std::string kTemporalReusePassFile = "RenderPasses/RTPT/TemporalReuse.cs.slang";
 
     // Render pass inputs and outputs.
@@ -335,6 +336,12 @@ RTPT::RTPT(const Dictionary& dict)
 
     {
         Program::Desc desc;
+        desc.addShaderLibrary(kTemporalHistoryRefreshFile).csEntry("main").setShaderModel("6_5");
+        mpTemporalHistoryRefreshPass = ComputePass::create(desc, defines, false);
+    }
+
+    {
+        Program::Desc desc;
         desc.addShaderLibrary(kTemporalReusePassFile).csEntry("main").setShaderModel("6_5");
         mpTemporalReusePass = ComputePass::create(desc, defines, false);
     }
@@ -421,7 +428,7 @@ bool RTPT::parseDictionary(const Dictionary& dict)
                 throw std::invalid_argument("RTPT supports ReSTIR path sampling only.");
         }
         else if (key == kEnableTemporalReprojection) mEnableTemporalReprojection = value;
-        else if (key == kNoResamplingForTemporalReuse) mNoResamplingForTemporalReuse = value;
+        else if (key == kNoResamplingForTemporalReuse) continue; // Legacy constant-MIS setting.
         else if (key == kSpatialNeighborCount) mSpatialNeighborCount = value;
         else if (key == kFeatureBasedRejection) mFeatureBasedRejection = value;
         else if (key == kUseDirectLighting) mUseDirectLighting = value;
@@ -596,7 +603,6 @@ Dictionary RTPT::getScriptingDictionary()
     d[kNumSpatialRounds] = mNumSpatialRounds;
     d[kPathSamplingMode] = uint32_t(PathSamplingMode::ReSTIR);
     d[kEnableTemporalReprojection] = mEnableTemporalReprojection;
-    d[kNoResamplingForTemporalReuse] = mNoResamplingForTemporalReuse;
     d[kSpatialNeighborCount] = mSpatialNeighborCount;
     d[kFeatureBasedRejection] = mFeatureBasedRejection;
     d[kUseDirectLighting] = mUseDirectLighting;
@@ -690,6 +696,7 @@ void RTPT::setScene(RenderContext* pRenderContext, const Scene::SharedPtr& pScen
 
         mpSpatialReusePass->getProgram()->addDefines(defines);
         mpSpatialPrecomputePass->getProgram()->addDefines(defines);
+        mpTemporalHistoryRefreshPass->getProgram()->addDefines(defines);
         mpTemporalReusePass->getProgram()->addDefines(defines);
 
         validateOptions();
@@ -752,7 +759,7 @@ void RTPT::execute(RenderContext* pRenderContext, const RenderData& renderData)
         }
 
         if (mReservoirFrameCount > 0)
-            PathReusePass(pRenderContext, restir_i, renderData, true, 0, false);
+            temporalReuse(pRenderContext, restir_i, renderData);
         for (int spatialRoundId = 0; spatialRoundId < mNumSpatialRounds; spatialRoundId++)
         {
             if (mSpatialNeighborCount > 0)
@@ -760,7 +767,8 @@ void RTPT::execute(RenderContext* pRenderContext, const RenderData& renderData)
                 const auto& input = spatialRoundId % 2 == 0 ? mpOutputReservoirs : mpTemporalReservoirs[restir_i];
                 precomputeSpatialShifts(pRenderContext, renderData, input, spatialRoundId);
             }
-            PathReusePass(pRenderContext, restir_i, renderData, false, spatialRoundId, spatialRoundId == mNumSpatialRounds - 1);
+            PROFILE("spatialReuse");
+            dispatchReuse(pRenderContext, restir_i, renderData, mpSpatialReusePass, false, spatialRoundId, spatialRoundId == mNumSpatialRounds - 1);
         }
 
         if (restir_i == numPasses - 1) mReservoirFrameCount++;
@@ -881,7 +889,6 @@ bool RTPT::renderRenderingUI(Gui::Widgets& widget)
                 dirty = true;
             }
             group.tooltip("Resample cached radiance in reconnection vertex in temporal reservoir for dynamic scenes (eliminate lags).");
-            dirty |= group.checkbox("Disable Resampling in Temporal Reuse", mNoResamplingForTemporalReuse);
         }
     }
 
@@ -1083,6 +1090,7 @@ void RTPT::updatePrograms()
     auto defines = mStaticParams.getDefines(*this);
     specializeSharc(defines);
     mpTracePass->addDefine("PG_GENERATE_STATS", mEnablePG && mPGGenerateStats ? "1" : "0");
+    mpTemporalHistoryRefreshPass->addDefine("PG_TEMPORAL_STATS", mEnablePG && mPGTemporalStats ? "1" : "0");
     mpTemporalReusePass->addDefine("PG_TEMPORAL_STATS", mEnablePG && mPGTemporalStats ? "1" : "0");
     mpSpatialReusePass->addDefine("PG_SPATIAL_STATS", mEnablePG && mPGSpatialStats ? "1" : "0");
     mpSpatialPrecomputePass->addDefine("PG_SPATIAL_STATS", mEnablePG && mPGSpatialStats ? "1" : "0");
@@ -1096,6 +1104,7 @@ void RTPT::updatePrograms()
     mpReflectTypes->getProgram()->addDefines(defines);
     mpSpatialPrecomputePass->getProgram()->addDefines(defines);
     mpSpatialReusePass->getProgram()->addDefines(defines);
+    mpTemporalHistoryRefreshPass->getProgram()->addDefines(defines);
     mpTemporalReusePass->getProgram()->addDefines(defines);
 
     // Recreate program vars. This may trigger recompilation if needed.
@@ -1105,6 +1114,7 @@ void RTPT::updatePrograms()
     mpReflectTypes->setVars(nullptr);
     mpSpatialPrecomputePass->setVars(nullptr);
     mpSpatialReusePass->setVars(nullptr);
+    mpTemporalHistoryRefreshPass->setVars(nullptr);
     mpTemporalReusePass->setVars(nullptr);
 
     mVarsChanged = true;
@@ -1133,6 +1143,18 @@ void RTPT::prepareResources(RenderContext* pRenderContext, const RenderData& ren
     uint32_t tileCount = mParams.screenTiles.x * mParams.screenTiles.y;
     const uint32_t reservoirCount = tileCount * kScreenTileDim.x * kScreenTileDim.y;
     const uint32_t screenPixelCount = mParams.frameDim.x * mParams.frameDim.y;
+    if (mStaticParams.temporalUpdateForDynamicScene)
+    {
+        const auto replayVar = mpTemporalHistoryRefreshPass->getRootVar()["CB"]["gPathReusePass"]["temporalReplayResults"];
+        const auto stride = replayVar.getType()->asResourceType()->getSize();
+        if (!mpTemporalReplayResults || mpTemporalReplayResults->getElementCount() != screenPixelCount ||
+            mpTemporalReplayResults->getStructSize() != stride)
+        {
+            const auto flags = Resource::BindFlags::ShaderResource | Resource::BindFlags::UnorderedAccess;
+            mpTemporalReplayResults = Buffer::createStructured(replayVar, screenPixelCount, flags, Buffer::CpuAccess::None, nullptr, false);
+        }
+    }
+    else mpTemporalReplayResults.reset();
     preparePairedSpatialResources(screenPixelCount);
     const uint32_t sampleCount = reservoirCount; // we are effectively only using 1spp for ReSTIR
 
@@ -1306,6 +1328,7 @@ bool RTPT::prepareLighting(RenderContext* pRenderContext)
         if (mpTracePass->getProgram()->addDefines(defines)) mRecompile = true;
         if (mpSpatialReusePass->getProgram()->addDefines(defines)) mRecompile = true;
         if (mpSpatialPrecomputePass->getProgram()->addDefines(defines)) mRecompile = true;
+        if (mpTemporalHistoryRefreshPass->getProgram()->addDefines(defines)) mRecompile = true;
         if (mpTemporalReusePass->getProgram()->addDefines(defines)) mRecompile = true;
     }
 
@@ -1542,11 +1565,23 @@ void RTPT::tracePass(RenderContext* pRenderContext, const RenderData& renderData
     pass->execute(pRenderContext, uint3(frameDim, 1u));
 }
 
-void RTPT::PathReusePass(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData, bool isTemporalReuse, int spatialRoundId, bool isLastRound)
+void RTPT::temporalReuse(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData)
 {
-    PROFILE(isTemporalReuse ? "temporalReuse" : "spatialReuse");
-    const auto& pass = isTemporalReuse ? mpTemporalReusePass : mpSpatialReusePass;
+    PROFILE("temporalReuse");
+    {
+        PROFILE("refreshHistory");
+        dispatchReuse(pRenderContext, restir_i, renderData, mpTemporalHistoryRefreshPass, true, 0, false);
+    }
+    if (mpTemporalReplayResults) pRenderContext->uavBarrier(mpTemporalReplayResults.get());
+    {
+        PROFILE("mergeHistory");
+        dispatchReuse(pRenderContext, restir_i, renderData, mpTemporalReusePass, true, 0, false);
+    }
+}
 
+void RTPT::dispatchReuse(RenderContext* pRenderContext, uint32_t restir_i, const RenderData& renderData,
+    const ComputePass::SharedPtr& pass, bool isTemporalReuse, int spatialRoundId, bool isLastRound)
+{
     // Check shader assumptions.
     // We launch one thread group per screen tile, with threads linearly indexed.
     const uint32_t tileSize = kScreenTileDim.x * kScreenTileDim.y;
@@ -1591,7 +1626,7 @@ void RTPT::PathReusePass(RenderContext* pRenderContext, uint32_t restir_i, const
         var["temporalVbuffer"] = mpTemporalVBuffer;
         var["motionVectors"] = motionVectors ? motionVectors->asTexture() : nullptr;
         var["gEnableTemporalReprojection"] = mEnableTemporalReprojection && bool(motionVectors);
-        var["gNoResamplingForTemporalReuse"] = mNoResamplingForTemporalReuse;
+        var["temporalReplayResults"] = mpTemporalReplayResults;
         if (!mUseMaxHistory) var["gTemporalHistoryLength"] = 1e30f;
         else var["gTemporalHistoryLength"] = (float)mTemporalHistoryLength;
     }
@@ -1675,7 +1710,6 @@ Program::DefineList RTPT::StaticParams::getDefines(const RTPT& owner) const
     defines.add("OUTPUT_NRD_DATA", "0");
     defines.add("OUTPUT_NRD_ADDITIONAL_DATA", "0");
 
-    defines.add("TEMPORAL_RESTIR_MIS_KIND", std::to_string((uint32_t)temporalMisKind));
 
     defines.add("TEMPORAL_UPDATE_FOR_DYNAMIC_SCENE", temporalUpdateForDynamicScene ? "1" : "0");
 
